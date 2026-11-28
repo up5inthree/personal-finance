@@ -1,0 +1,18 @@
+# Managed Codex workspace only: keep the current session's trusted CA out of images.
+services:
+  web:
+    build:
+      context: .
+      secrets:
+        - proxy_ca
+    environment:
+      NODE_USE_ENV_PROXY: "1"
+      NODE_EXTRA_CA_CERTS: /run/proxy-ca.pem
+    volumes:
+      - type: bind
+        source: ${CODEX_PROXY_CERT:?The managed cloud proxy certificate is required}
+        target: /run/proxy-ca.pem
+        read_only: true
+secrets:
+  proxy_ca:
+    file: ${CODEX_PROXY_CERT:?The managed cloud proxy certificate is required}

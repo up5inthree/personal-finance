@@ -1,0 +1,8 @@
+.next
+node_modules
+package-lock.json
+drizzle/meta
+test-results
+playwright-report
+PROJECT.md
+ROADMAP.md
