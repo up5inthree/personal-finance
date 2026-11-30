@@ -6,13 +6,24 @@ import { post } from "./forms";
 import { money } from "@/lib/finance";
 import type { BankConnectionView } from "@/lib/bank-connections";
 import type { SimplefinActivityPreview } from "@/lib/simplefin";
+import {
+  BankImport,
+  type BankImportLedgerAccount,
+  type BankImportLink,
+} from "./bank-import";
 
 export function BankConnections({
   connections,
   configured,
+  ledgerAccounts,
+  links,
+  today,
 }: {
   connections: BankConnectionView[];
   configured: boolean;
+  ledgerAccounts: BankImportLedgerAccount[];
+  links: BankImportLink[];
+  today: string;
 }) {
   const router = useRouter(),
     [busy, setBusy] = useState(""),
@@ -243,6 +254,22 @@ export function BankConnections({
                   partial={connection.providerErrors.length > 0}
                 />
               )}
+            {configured && connection.hasCredentials && (
+              <BankImport
+                connectionId={connection.id}
+                providerAccounts={connection.accounts.flatMap((account) =>
+                  account.ref ? [{ ...account, ref: account.ref }] : [],
+                )}
+                ledgerAccounts={ledgerAccounts}
+                links={links}
+                today={today}
+                disabled={!!busy || disconnecting === connection.id}
+                onBusyChange={(active) =>
+                  setBusy(active ? `import:${connection.id}` : "")
+                }
+                onSaved={() => router.refresh()}
+              />
+            )}
             {disconnecting === connection.id && (
               <div className="notice">
                 <p>

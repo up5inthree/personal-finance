@@ -13,9 +13,9 @@ A private finance app for two people. This is the first working increment of the
 - A household dashboard, account balances, debt overview, category spending, and a searchable transaction list.
 - Explicitly labeled sample data that can be cleared before adding real accounts.
 - Local password recovery that revokes existing sessions.
-- A SimpleFIN setup-token flow with encrypted credentials and read-only previews of balances and recent posted activity, validated with fixtures.
+- A SimpleFIN setup-token flow with encrypted credentials, previews of balances and posted activity, and reviewed imports into an existing ledger account.
 
-Budget and bill screens are labeled as upcoming features. SimpleFIN transaction syncing, ledger account mapping/reconciliation, budget allocations, recurring bills, payoff scenarios, AI, crypto, and money-moving transfers are not implemented yet. No real banks are connected.
+Scheduled bank sync, ledger reconciliation, budget allocations, recurring bills, payoff scenarios, AI, crypto, and money-moving transfers remain future work. Bank activity is validated with fixtures.
 
 ## Local development
 
@@ -78,9 +78,13 @@ In Settings, select **Preview recent activity** on a connected account to see th
 
 1. Run `npm run setup:env`. For an existing configuration this adds `BANK_DATA_ENCRYPTION_KEY` only if absent, preserving existing settings. The key is a private, stable 32-byte hexadecimal value; it is not a proxy credential. Include it in your protected recovery configuration. If it is lost, banks must be reconnected.
 2. Restart/recreate the app so it receives the key. In Settings, follow the link to SimpleFIN Bridge to create a setup token. Bank sign-in happens at SimpleFIN, not in this app. Paste the setup token into the app's password field; never put it in chat or source control.
-3. The server claims the token once, stores the resulting access URL using AES-256-GCM tied to the household and connection, then requests `balances-only=1`. Access URLs, setup tokens, and ciphertext are excluded from browser responses, exports, and application logs.
+3. The server claims the token once and stores the resulting access URL using AES-256-GCM tied to the household and connection. It requests recent activity so the first import can be reviewed immediately. Access URLs, setup tokens, and ciphertext stay on the server.
 4. Review the returned account names, USD balances, and provider balance dates. Checks are limited to once per hour; the provider may have additional subscription/refresh limitations. Unsupported currencies are identified without treating them as USD. Provider failures preserve the previous snapshot and show an attention status.
-5. Disconnecting removes local credentials and leaves ledger data intact. Revoke the token in SimpleFIN Bridge as well to terminate provider access. If a one-time claim fails or is interrupted, disable that token and create a new one; the app does not blindly retry claims.
+5. Disconnecting removes local credentials and the cached activity. Ledger data and link history are retained. Revoke the token in SimpleFIN Bridge as well to terminate provider access. If a one-time claim fails or is interrupted, disable that token and create a new one.
+
+In Settings, open **Link account and import transactions** and select a SimpleFIN account and its existing USD ledger account. Choose the first UTC date whose activity your opening balance does not already include. The initial date must fall within the last 30 days, and saving the link fixes the account and date. The app uses complete provider responses to review up to 500 posted entries per account. Reviews use the encrypted connection snapshot for up to one hour. The next check replaces or removes expired data.
+
+Review and classify each entry you want to save. A transfer or card payment records the selected account's side of the movement. A positive refund reduces spending. Entries that may already be in the ledger are held for reconciliation. A transaction already imported from SimpleFIN stays recognized after you edit or remove it. The app leaves existing opening balances and prior ledger entries intact. Use the provider balance as a separate reference when reconciling.
 
 Only HTTPS endpoints on `bridge.simplefin.org` and `beta-bridge.simplefin.org` are accepted. Redirects are not followed. Requests preserve certificate verification, use timeouts and bounded responses, and send Basic authentication in the header rather than in the fetched URL.
 
@@ -137,7 +141,7 @@ docker compose --profile app up -d --build
 docker compose ps
 ```
 
-Compose binds the database and web ports to loopback by default. Configure private HTTPS access on the host; do not expose PostgreSQL. The PostgreSQL volume must use persistent storage on the selected host, with a backup stored outside that server. The app runs migrations before starting, and Compose restarts the services after a reboot. This increment has no background sync worker because bank syncing has not been implemented.
+Compose binds the database and web ports to loopback by default. Configure private HTTPS access on the host and keep PostgreSQL private. Use persistent PostgreSQL storage with backups outside that server. The app runs migrations before starting, and Compose restarts the services after a reboot. Bank imports currently run from Settings.
 
 For a cross-build from another CPU:
 
@@ -174,4 +178,4 @@ For Compose, replace the `npm run` command in that pipeline with `docker compose
 
 ## Next implementation work
 
-Continue with ledger reconciliation, provider-account mapping, and reliable SimpleFIN transaction syncing. Budgets, bills, richer reporting, and cloud deployment/recovery follow the [detailed roadmap](ROADMAP.md). `PROJECT.md` records product decisions and the scope of the current implementation.
+Continue with matching reviewed entries to existing ledger records, safe relinking after reconnection, and reliable scheduled SimpleFIN syncing. Budgets, bills, richer reporting, and cloud deployment/recovery follow the [detailed roadmap](ROADMAP.md). `PROJECT.md` records product decisions and the scope of the current implementation.

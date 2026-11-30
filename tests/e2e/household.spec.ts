@@ -821,6 +821,191 @@ test("two members share persistent finances with private access and correct tran
       fullPage: true,
       animations: "disabled",
     });
+    // The fixture activity preview is read-only; importing uses that same cached
+    // provider snapshot through the real authenticated API, without a live call.
+    await page.goto("/");
+    expect(
+      await page
+        .locator(".metric-card")
+        .filter({ hasText: "Cash available" })
+        .locator(".metric-value")
+        .textContent(),
+    ).toBe(beforeCash);
+    const householdAccounts = await db
+      .select()
+      .from(bankAccounts)
+      .where(eq(bankAccounts.householdId, context.householdId));
+    const checkingAccount = householdAccounts.find(
+      (account) => account.type === "checking" && account.source !== "sample",
+    )!;
+    expect(checkingAccount).toBeTruthy();
+    const origin = { origin: "http://localhost:3100" };
+    const importPath = `/api/bank-connections/${connected.id}/import`;
+    const importInput = {
+      providerAccountRef: connected.accounts[0].ref,
+      accountId: checkingAccount.id,
+      startDate: new Date().toISOString().slice(0, 10),
+    };
+    expect(
+      (
+        await page.request.post(`${importPath}/preview`, {
+          headers: origin,
+          data: { ...importInput, accountId: foreignAccountId },
+        })
+      ).status(),
+    ).toBe(404);
+    const importPreviewResponse = await page.request.post(
+      `${importPath}/preview`,
+      { headers: origin, data: importInput },
+    );
+    expect(importPreviewResponse.status()).toBe(200);
+    const importPreview = (await importPreviewResponse.json()) as {
+      digest: string;
+      rows: { ref: string; status: string; amountCents: number }[];
+    };
+    expect(importPreview.rows).toHaveLength(1);
+    expect(importPreview.rows[0]).toMatchObject({
+      status: "ready",
+      amountCents: -1950,
+    });
+    expect(JSON.stringify(importPreview)).not.toContain(
+      "private-provider-activity-id",
+    );
+    expect(JSON.stringify(importPreview)).not.toContain("fixture-pass");
+    const importPayload = {
+      ...importInput,
+      digest: importPreview.digest,
+      choices: [
+        {
+          ref: importPreview.rows[0].ref,
+          kind: "expense",
+          category: "Other",
+        },
+      ],
+    };
+    expect(
+      (
+        await page.request.post(`${importPath}/commit`, {
+          headers: origin,
+          data: { ...importPayload, digest: "0".repeat(64) },
+        })
+      ).status(),
+    ).toBe(409);
+    await page.goto("/settings");
+    await page
+      .getByText("Link account and import transactions", { exact: true })
+      .click();
+    await page
+      .getByLabel("SimpleFIN account", { exact: true })
+      .selectOption(importInput.providerAccountRef);
+    await page
+      .getByLabel("Ledger account", { exact: true })
+      .selectOption(importInput.accountId);
+    await page
+      .getByLabel("First transaction date (UTC)", { exact: true })
+      .fill(importInput.startDate);
+    await page
+      .getByRole("button", { name: "Preview import", exact: true })
+      .click();
+    await page
+      .getByLabel("Classification for row 1: Preview-only bookstore", {
+        exact: true,
+      })
+      .selectOption("expense");
+    const [imported] = await Promise.all([
+      page.waitForResponse((response) =>
+        response.url().endsWith(`${importPath}/commit`),
+      ),
+      page
+        .getByRole("button", { name: "Import 1 transaction", exact: true })
+        .click(),
+    ]);
+    expect(imported.status()).toBe(200);
+    expect(await imported.json()).toMatchObject({ inserted: 1, linked: true });
+    await expect(
+      page.getByRole("status").filter({ hasText: "Imported 1 transaction." }),
+    ).toBeVisible();
+    const [importedTransaction] = await db
+      .select()
+      .from(transactions)
+      .where(eq(transactions.payee, "Preview-only bookstore"));
+    expect(importedTransaction).toMatchObject({
+      householdId: context.householdId,
+      accountId: checkingAccount.id,
+      amountCents: -1950,
+      kind: "expense",
+      category: "Other",
+    });
+    await page.goto("/");
+    expect(
+      await page
+        .locator(".metric-card")
+        .filter({ hasText: "Cash available" })
+        .locator(".metric-value")
+        .textContent(),
+    ).not.toBe(beforeCash);
+    const repeated = await page.request.post(`${importPath}/commit`, {
+      headers: origin,
+      data: importPayload,
+    });
+    expect(repeated.status()).toBe(200);
+    expect(await repeated.json()).toMatchObject({ inserted: 0, linked: false });
+    const editedImport = await page.request.patch(
+      `/api/transactions/${importedTransaction.id}`,
+      {
+        headers: origin,
+        data: {
+          revision: importedTransaction.revision,
+          payee: "Reviewed bookstore purchase",
+          date: importedTransaction.date,
+          amount: "19.50",
+          kind: "expense",
+          category: "Household books",
+          notes: "Keep this correction when the provider row is seen again.",
+          splits: [],
+        },
+      },
+    );
+    expect(editedImport.status()).toBe(200);
+    const editedRevision = (await editedImport.json()).revision as number;
+    const removedImport = await page.request.delete(
+      `/api/transactions/${importedTransaction.id}`,
+      { headers: origin, data: { revision: editedRevision } },
+    );
+    expect(removedImport.status()).toBe(200);
+    const removedRevision = (await removedImport.json()).revision as number;
+    const removedPreview = await page.request.post(`${importPath}/preview`, {
+      headers: origin,
+      data: importInput,
+    });
+    expect(removedPreview.status()).toBe(200);
+    expect((await removedPreview.json()).rows[0].status).toBe("imported");
+    const removedRetry = await page.request.post(`${importPath}/commit`, {
+      headers: origin,
+      data: importPayload,
+    });
+    expect(removedRetry.status()).toBe(200);
+    expect(await removedRetry.json()).toMatchObject({
+      inserted: 0,
+      linked: false,
+    });
+    const [preservedImport] = await db
+      .select()
+      .from(transactions)
+      .where(eq(transactions.id, importedTransaction.id));
+    expect(preservedImport).toMatchObject({
+      payee: "Reviewed bookstore purchase",
+      category: "Household books",
+      notes: "Keep this correction when the provider row is seen again.",
+      revision: removedRevision,
+    });
+    expect(preservedImport.voidedAt).not.toBeNull();
+    expect(
+      await db
+        .select({ id: transactions.id })
+        .from(transactions)
+        .where(eq(transactions.payee, "Preview-only bookstore")),
+    ).toHaveLength(0);
     await db
       .update(bankConnections)
       .set({ lastAttemptAt: new Date(Date.now() - 2 * 60 * 60_000) })

@@ -1905,3 +1905,66 @@ select {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.bank-import {
+  border-top: 1px solid var(--line);
+  padding: 15px 18px 18px;
+}
+.bank-import summary {
+  color: var(--green-dark);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+.bank-import summary:focus-visible,
+.bank-import-table:focus-visible {
+  outline: 3px solid #80b9a4;
+  outline-offset: 3px;
+}
+.bank-import form,
+.bank-import-review,
+.bank-import > .notice,
+.bank-import > .form-error,
+.bank-import > .muted {
+  margin-top: 15px;
+}
+.bank-import p {
+  font-size: 12px;
+}
+.bank-import-review h4 {
+  margin-bottom: 6px;
+}
+.bank-import-table {
+  max-height: 360px;
+  overflow: auto;
+}
+.bank-import-table td {
+  white-space: normal;
+  vertical-align: top;
+}
+.bank-import-table td:nth-child(2) {
+  min-width: 130px;
+  overflow-wrap: anywhere;
+}
+.bank-import-table td:last-child {
+  min-width: 185px;
+}
+.bank-import-table small {
+  display: block;
+  margin-top: 4px;
+}
+.bank-import-table select {
+  margin: 0 0 5px;
+}
+.bank-import-table th {
+  position: sticky;
+  top: 0;
+}
+.bank-import-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 15px;
+  font-size: 12px;
+}

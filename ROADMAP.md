@@ -159,7 +159,9 @@ Dependencies: the account/transaction model from Phase 2. Provider research and 
 
 - [x] Add server-side setup-token claiming, encrypted access storage, and read-only provider account previews.
 - [x] Preview recent posted USD activity, with explicit date coverage and provider errors, before linking accounts or importing data.
-- [ ] Map provider accounts to household ledger accounts with opening balances/history coverage and CSV reconciliation.
+- [x] Link a provider account to an existing USD ledger account with an explicit start date and review posted transactions before saving.
+- [x] Skip previously imported provider IDs and hold possible duplicates against manual and CSV records. Preserve existing opening balances, transaction edits, and removals.
+- [ ] Reconcile possible matches against existing ledger records, verify balances against the provider, and support safe relinking after reconnection.
 - [x] Treat setup tokens and access URLs as credentials: exclude them from logs, exports, browser responses, and source control. Use an appropriate server-only credential store with a recovery plan.
 - [x] Enforce documented Bridge HTTPS hosts, reject redirects, and bound/timestamp provider requests. Environment egress changes still need user review before live validation.
 - [ ] Store provider IDs, raw source fields needed for reconciliation, history coverage, last success, and per-account freshness.

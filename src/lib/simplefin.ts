@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { parseMoney } from "./finance";
 
@@ -223,6 +224,23 @@ export type SimplefinActivityPreview = {
     amountCents: number;
   }[];
 };
+export type SimplefinFeed = {
+  from: string;
+  through: string;
+  accounts: SimplefinAccount[];
+  errors: string[];
+  entries: {
+    providerRef: string;
+    externalId: string;
+    posted: number;
+    date: string;
+    description: string;
+    amountCents: number;
+  }[];
+};
+export function simplefinAccountRef(providerKey: string) {
+  return createHash("sha256").update(providerKey).digest("hex");
+}
 export function simplefinCents(value: string) {
   if (!/^[+-]?\d+(\.\d+)?$/.test(value))
     throw new SimplefinError("invalid_payload");
@@ -320,13 +338,11 @@ export async function fetchSimplefinAccounts(
   );
 }
 
-export async function fetchSimplefinActivity(
+export async function fetchSimplefinFeed(
   accessUrl: string,
   now: Date,
   transport: SimplefinTransport = fetch,
-): Promise<
-  ReturnType<typeof accountSummary> & { activity: SimplefinActivityPreview }
-> {
+): Promise<SimplefinFeed> {
   const secondsPerDay = 86_400;
   const end = Math.floor(now.getTime() / 1000) + 1;
   const start =
@@ -338,23 +354,22 @@ export async function fetchSimplefinActivity(
     transport,
   );
   const summary = accountSummary(payload);
-  const activity: (SimplefinActivityPreview["rows"][number] & {
-    posted: number;
-  })[] = [];
+  const entries: SimplefinFeed["entries"] = [];
   const dateOnly = (seconds: number) =>
     new Date(seconds * 1000).toISOString().slice(0, 10);
   for (const [index, rawAccount] of payload.accounts.entries()) {
     const account = summary.accounts[index];
     if (account.currency !== "USD") continue;
     const seen = new Set<string>();
+    const providerRef = simplefinAccountRef(account.providerKey);
     for (const transaction of rawAccount.transactions ?? []) {
       const { posted } = transaction;
       if (transaction.pending || posted < start || posted >= end) continue;
       if (seen.has(transaction.id)) throw new SimplefinError("invalid_payload");
       seen.add(transaction.id);
-      activity.push({
-        account: account.name,
-        institution: account.institution,
+      entries.push({
+        providerRef,
+        externalId: transaction.id,
         date: dateOnly(posted),
         description:
           sanitizeProviderText(transaction.description) || "Unlabeled activity",
@@ -363,22 +378,52 @@ export async function fetchSimplefinActivity(
       });
     }
   }
-  activity.sort((a, b) => b.posted - a.posted);
+  entries.sort((a, b) => b.posted - a.posted);
   return {
     ...summary,
-    activity: {
-      from: dateOnly(start),
-      through: dateOnly(end - 1),
-      received: activity.length,
-      rows: activity
-        .slice(0, 50)
-        .map(({ account, institution, date, description, amountCents }) => ({
-          account,
-          institution,
+    from: dateOnly(start),
+    through: dateOnly(end - 1),
+    entries,
+  };
+}
+
+export function simplefinActivityPreview(
+  feed: SimplefinFeed,
+): SimplefinActivityPreview {
+  const accounts = new Map(
+    feed.accounts.map((account) => [
+      simplefinAccountRef(account.providerKey),
+      account,
+    ]),
+  );
+  return {
+    from: feed.from,
+    through: feed.through,
+    received: feed.entries.length,
+    rows: feed.entries
+      .slice(0, 50)
+      .map(({ providerRef, date, description, amountCents }) => {
+        const account = accounts.get(providerRef)!;
+        return {
+          account: account.name,
+          institution: account.institution,
           date,
           description,
           amountCents,
-        })),
-    },
+        };
+      }),
+  };
+}
+
+export async function fetchSimplefinActivity(
+  accessUrl: string,
+  now: Date,
+  transport: SimplefinTransport = fetch,
+) {
+  const feed = await fetchSimplefinFeed(accessUrl, now, transport);
+  return {
+    accounts: feed.accounts,
+    errors: feed.errors,
+    activity: simplefinActivityPreview(feed),
   };
 }

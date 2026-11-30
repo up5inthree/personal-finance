@@ -6,9 +6,26 @@ import { InvitationForm } from "@/components/forms";
 import { BankConnections } from "@/components/bank-connections";
 import { listBankConnections } from "@/lib/bank-connections";
 import { bankEncryptionKey } from "@/lib/bank-crypto";
+import { listBankAccountLinks } from "@/lib/simplefin-import";
 export default async function Settings() {
   const current = await getFinance();
-  const connections = await listBankConnections(current.household.id);
+  const [connections, links] = await Promise.all([
+    listBankConnections(current.household.id),
+    listBankAccountLinks(current.household.id),
+  ]);
+  const ledgerAccounts = current.accounts
+    .filter(
+      (account) =>
+        account.currency === "USD" &&
+        account.source !== "sample" &&
+        account.type !== "cash",
+    )
+    .map(({ id, name, institution, type }) => ({
+      id,
+      name,
+      institution,
+      type,
+    }));
   let bankConfigured = false;
   try {
     bankEncryptionKey();
@@ -69,7 +86,13 @@ export default async function Settings() {
           )}
         </section>
       </div>
-      <BankConnections connections={connections} configured={bankConfigured} />
+      <BankConnections
+        connections={connections}
+        configured={bankConfigured}
+        ledgerAccounts={ledgerAccounts}
+        links={links}
+        today={new Date().toISOString().slice(0, 10)}
+      />
     </>
   );
 }

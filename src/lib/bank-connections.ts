@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, ne, sql } from "drizzle-orm";
+import { and, desc, eq, lte, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { bankConnections, households } from "@/db/schema";
+import { bankConnections, bankImportSnapshots, households } from "@/db/schema";
 import {
   bankEncryptionKey,
   decryptBankAccess,
@@ -11,7 +11,9 @@ import {
   claimSimplefinToken,
   claimUrlFromToken,
   fetchSimplefinAccounts,
-  fetchSimplefinActivity,
+  fetchSimplefinFeed,
+  simplefinAccountRef,
+  simplefinActivityPreview,
   SimplefinError,
   simplefinMessage,
   type SimplefinAccount,
@@ -22,6 +24,9 @@ import { HttpError } from "./http-error";
 
 const sha = (v: string) => createHash("sha256").update(v).digest("hex");
 const CHECK_INTERVAL = 60 * 60_000;
+export function bankSnapshotContext(householdId: string, connectionId: string) {
+  return `simplefin-import:${householdId}:${connectionId}`;
+}
 type BankRow = typeof bankConnections.$inferSelect;
 export type BankConnectionView = {
   id: string;
@@ -32,7 +37,7 @@ export type BankConnectionView = {
   nextCheckAt: string | null;
   message: string | null;
   providerErrors: string[];
-  accounts: Omit<SimplefinAccount, "providerKey">[];
+  accounts: (Omit<SimplefinAccount, "providerKey"> & { ref: string })[];
 };
 function view(row: BankRow): BankConnectionView {
   const accounts = Array.isArray(row.accountSnapshot)
@@ -50,7 +55,15 @@ function view(row: BankRow): BankConnectionView {
     message: simplefinMessage(row.lastError),
     providerErrors: row.providerErrors,
     accounts: accounts.map(
-      ({ name, institution, currency, balanceCents, balanceAsOf }) => ({
+      ({
+        providerKey,
+        name,
+        institution,
+        currency,
+        balanceCents,
+        balanceAsOf,
+      }) => ({
+        ref: simplefinAccountRef(providerKey),
         name,
         institution,
         currency,
@@ -97,12 +110,20 @@ export async function checkBankConnection(
     )
       throw new HttpError(
         429,
-        "This connection can be checked once per hour. Your last balance snapshot is still available.",
+        `This connection can be checked once per hour. Try again in about ${Math.ceil((current.lastAttemptAt.getTime() + CHECK_INTERVAL - now.getTime()) / 60_000)} minutes.`,
       );
     await tx
       .update(bankConnections)
       .set({ lastAttemptAt: now, status: "checking" })
       .where(eq(bankConnections.id, id));
+    await tx
+      .delete(bankImportSnapshots)
+      .where(
+        and(
+          eq(bankImportSnapshots.connectionId, id),
+          lte(bankImportSnapshots.expiresAt, now),
+        ),
+      );
     return current;
   });
   let activity: SimplefinActivityPreview | undefined;
@@ -112,30 +133,59 @@ export async function checkBankConnection(
       `${householdId}:${id}`,
       key,
     );
-    const result = options.includeActivity
-      ? await fetchSimplefinActivity(access, now, options.transport)
-      : {
-          ...(await fetchSimplefinAccounts(access, options.transport)),
-          activity: undefined,
-        };
-    // A concurrent disconnect must never be undone by a late provider response.
-    await db
-      .update(bankConnections)
-      .set({
-        accountSnapshot: result.accounts,
-        providerErrors: result.errors,
-        status: result.errors.length ? "needs_attention" : "connected",
-        lastError: null,
-        lastCheckedAt: now,
-      })
-      .where(
-        and(
-          eq(bankConnections.id, id),
-          eq(bankConnections.householdId, householdId),
-          ne(bankConnections.status, "disconnected"),
-        ),
-      );
-    activity = result.activity;
+    const feed = options.includeActivity
+      ? await fetchSimplefinFeed(access, now, options.transport)
+      : null;
+    const result =
+      feed ?? (await fetchSimplefinAccounts(access, options.transport));
+    const snapshot =
+      feed && !feed.errors.length
+        ? {
+            connectionId: id,
+            householdId,
+            encryptedFeed: encryptBankAccess(
+              JSON.stringify(feed),
+              bankSnapshotContext(householdId, id),
+              key,
+            ),
+            expiresAt: new Date(now.getTime() + CHECK_INTERVAL),
+          }
+        : null;
+    const saved = await db.transaction(async (tx) => {
+      // Disconnect and snapshot creation share the connection row lock.
+      const [current] = await tx
+        .update(bankConnections)
+        .set({
+          accountSnapshot: result.accounts,
+          providerErrors: result.errors,
+          status: result.errors.length ? "needs_attention" : "connected",
+          lastError: null,
+          lastCheckedAt: now,
+        })
+        .where(
+          and(
+            eq(bankConnections.id, id),
+            eq(bankConnections.householdId, householdId),
+            eq(bankConnections.status, "checking"),
+            eq(bankConnections.lastAttemptAt, now),
+          ),
+        )
+        .returning({ id: bankConnections.id });
+      if (!current) return false;
+      if (snapshot)
+        await tx
+          .insert(bankImportSnapshots)
+          .values(snapshot)
+          .onConflictDoUpdate({
+            target: bankImportSnapshots.connectionId,
+            set: {
+              encryptedFeed: snapshot.encryptedFeed,
+              expiresAt: snapshot.expiresAt,
+            },
+          });
+      return true;
+    });
+    if (saved && feed) activity = simplefinActivityPreview(feed);
   } catch (error) {
     await db
       .update(bankConnections)
@@ -147,7 +197,8 @@ export async function checkBankConnection(
         and(
           eq(bankConnections.id, id),
           eq(bankConnections.householdId, householdId),
-          ne(bankConnections.status, "disconnected"),
+          eq(bankConnections.status, "checking"),
+          eq(bankConnections.lastAttemptAt, now),
         ),
       );
   }
@@ -297,28 +348,40 @@ export async function connectSimplefin(
         : simplefinMessage("unavailable")!,
     );
   }
-  return checkBankConnection(id, context.householdId, options);
+  const checked = await checkBankConnection(id, context.householdId, {
+    ...options,
+    includeActivity: true,
+  });
+  delete checked.activity;
+  return checked;
 }
 export async function disconnectBankConnection(
   id: string,
   householdId: string,
 ) {
-  const [result] = await db
-    .update(bankConnections)
-    .set({
-      status: "disconnected",
-      encryptedAccessUrl: null,
-      credentialHash: null,
-      lastError: null,
-      providerErrors: [],
-    })
-    .where(
-      and(
-        eq(bankConnections.id, id),
-        eq(bankConnections.householdId, householdId),
-      ),
-    )
-    .returning();
+  const result = await db.transaction(async (tx) => {
+    const [removed] = await tx
+      .update(bankConnections)
+      .set({
+        status: "disconnected",
+        encryptedAccessUrl: null,
+        credentialHash: null,
+        lastError: null,
+        providerErrors: [],
+      })
+      .where(
+        and(
+          eq(bankConnections.id, id),
+          eq(bankConnections.householdId, householdId),
+        ),
+      )
+      .returning();
+    if (removed)
+      await tx
+        .delete(bankImportSnapshots)
+        .where(eq(bankImportSnapshots.connectionId, id));
+    return removed;
+  });
   if (!result) throw new HttpError(404, "Connection not found.");
   return view(result);
 }

@@ -167,6 +167,7 @@ export const transactions = pgTable(
     }),
     csvSourceId: text("csv_source_id"),
     csvFingerprint: text("csv_fingerprint"),
+    simplefinId: text("simplefin_id"),
     notes: text("notes").notNull().default(""),
     revision: integer("revision").notNull().default(0),
     updatedAt: timestamp("updated_at", { withTimezone: true })
@@ -187,6 +188,10 @@ export const transactions = pgTable(
     index("transactions_account_csv_fingerprint_idx").on(
       t.accountId,
       t.csvFingerprint,
+    ),
+    uniqueIndex("transactions_account_simplefin_id_idx").on(
+      t.accountId,
+      t.simplefinId,
     ),
   ],
 );
@@ -269,6 +274,45 @@ export const bankConnections = pgTable(
     ),
   ],
 );
+export const bankAccountLinks = pgTable(
+  "bank_account_links",
+  {
+    id: text("id").primaryKey(),
+    householdId: text("household_id")
+      .notNull()
+      .references(() => households.id, { onDelete: "cascade" }),
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => bankConnections.id, { onDelete: "cascade" }),
+    providerAccountRef: text("provider_account_ref").notNull(),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => bankAccounts.id, { onDelete: "restrict" }),
+    startDate: date("start_date").notNull(),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => user.id),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("bank_account_links_provider_idx").on(
+      t.householdId,
+      t.providerAccountRef,
+    ),
+    uniqueIndex("bank_account_links_account_idx").on(t.accountId),
+    index("bank_account_links_connection_idx").on(t.connectionId),
+  ],
+);
+export const bankImportSnapshots = pgTable("bank_import_snapshots", {
+  connectionId: text("connection_id")
+    .primaryKey()
+    .references(() => bankConnections.id, { onDelete: "cascade" }),
+  householdId: text("household_id")
+    .notNull()
+    .references(() => households.id, { onDelete: "cascade" }),
+  encryptedFeed: text("encrypted_feed").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
 export const rateLimits = pgTable("rate_limits", {
   key: text("key").primaryKey(),
   count: integer("count").notNull(),
